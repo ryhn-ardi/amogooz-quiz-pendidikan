@@ -1,0 +1,163 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "students": {
+      ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      "$usernameKey": {
+        ".validate": "$usernameKey.matches(/^[a-z0-9_-]{2,40}$/) && newData.hasChildren(['username', 'nama', 'kelas', 'passHash', 'salt', 'aktif'])"
+      }
+    },
+
+    "subjects": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+    },
+
+    "questions": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      "$slotId": {
+        ".validate": "$slotId.matches(/^slot(10|[1-9])$/)",
+        "$qid": {
+          ".validate": "!newData.hasChild('correctIndex') && !newData.hasChild('answerKey')"
+        }
+      }
+    },
+
+    "answerKeys": {
+      ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      "$slotId": {
+        ".validate": "$slotId.matches(/^slot(10|[1-9])$/)"
+      }
+    },
+
+    "presets": {
+      ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+    },
+
+    "results": {
+      ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+    },
+
+    "matchLogs": {
+      ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+      ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+    },
+
+    "rooms": {
+      "$roomCode": {
+        ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+        ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+
+        "meta": {
+          ".read": "auth != null"
+        },
+
+        "settings": {
+          ".read": "auth != null"
+        },
+
+        "hostHeartbeat": {
+          ".read": "auth != null"
+        },
+
+        "hostSnapshot": {
+          ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "doors": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "stations": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "bullets": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "emotes": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "playersPublic": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+        },
+
+        "playersPrivate": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@quizsurvivor.app')",
+            ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+          }
+        },
+
+        "positions": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@quizsurvivor.app')",
+            ".validate": "newData.hasChildren(['x', 'y', 'vx', 'vy', 'dir', 't']) && newData.child('x').isNumber() && newData.child('x').val() >= 0 && newData.child('x').val() <= 4000 && newData.child('y').isNumber() && newData.child('y').val() >= 0 && newData.child('y').val() <= 4000 && newData.child('vx').isNumber() && newData.child('vy').isNumber() && newData.child('vx').val() >= -1200 && newData.child('vx').val() <= 1200 && newData.child('vy').val() >= -1200 && newData.child('vy').val() <= 1200 && newData.child('dir').isNumber() && newData.child('t').isNumber()"
+          }
+        },
+
+        "intents": {
+          ".read": "auth != null && auth.token.email == 'admin@quizsurvivor.app'",
+          "$uid": {
+            ".write": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@quizsurvivor.app')",
+            "loginRequest": {
+              ".validate": "newData.hasChildren(['username', 'password', 'roomCode', 't']) && newData.child('username').isString() && newData.child('username').val().length <= 40 && newData.child('password').isString() && newData.child('password').val().length <= 80 && newData.child('roomCode').isString() && newData.child('roomCode').val().length <= 12"
+            },
+            "shoot": {
+              ".validate": "newData.hasChildren(['angle', 't']) && newData.child('angle').isNumber() && newData.child('t').isNumber()"
+            },
+            "shield": {
+              ".validate": "newData.hasChildren(['t']) && newData.child('t').isNumber()"
+            },
+            "doorOpen": {
+              ".validate": "newData.hasChildren(['doorId', 't']) && newData.child('doorId').isString() && newData.child('doorId').val().length <= 40"
+            },
+            "stationLock": {
+              ".validate": "newData.hasChildren(['stationId', 'action', 't']) && newData.child('stationId').isString() && (newData.child('action').val() == 'open' || newData.child('action').val() == 'close')"
+            },
+            "quizAnswer": {
+              ".validate": "newData.hasChildren(['answerId', 'stationId', 'slotId', 'questionId', 'selectedIndex', 't']) && newData.child('slotId').val().matches(/^slot(10|[1-9])$/) && newData.child('selectedIndex').isNumber() && newData.child('selectedIndex').val() >= 0 && newData.child('selectedIndex').val() <= 10"
+            },
+            "color": {
+              ".validate": "newData.hasChildren(['color', 't']) && newData.child('color').isString() && newData.child('color').val().length <= 16"
+            },
+            "emote": {
+              ".validate": "newData.hasChildren(['emoteId', 't']) && newData.child('emoteId').isString() && newData.child('emoteId').val().length <= 20"
+            }
+          }
+        },
+
+        "online": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@quizsurvivor.app')",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+
+        "feedback": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@quizsurvivor.app')",
+            ".write": "auth != null && auth.token.email == 'admin@quizsurvivor.app'"
+          }
+        }
+      }
+    }
+  }
+}

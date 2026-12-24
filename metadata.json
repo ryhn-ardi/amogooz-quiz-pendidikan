@@ -1,0 +1,6 @@
+{
+  "name": "Quiz Survivor: Impostor Hunt",
+  "description": "Game web multiplayer realtime bergaya hide and seek dengan soal kuis kelas, 9 ruangan interaktif, pintu otoritatif, dan mode panel host guru.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

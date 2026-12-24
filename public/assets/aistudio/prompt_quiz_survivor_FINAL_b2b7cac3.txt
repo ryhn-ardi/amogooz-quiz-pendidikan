@@ -1,0 +1,154 @@
+PROMPT FINAL: QUIZ SURVIVOR - IMPOSTOR HUNT
+(Salin seluruh isi file ini ke Google AI Studio. Jika hasil terpotong, ikuti TAHAPAN BUILD di Bagian 13.)
+
+Buatkan game web multiplayer realtime bergaya "Among Us hide and seek" dengan nama "Quiz Survivor: Impostor Hunt". Bahasa UI: Bahasa Indonesia. Backend: Firebase (Realtime Database + Authentication + Hosting). Frontend: HTML5 Canvas + JavaScript/TypeScript (React hanya untuk menu/lobby/panel UI; GAMEPLAY WAJIB DI CANVAS DENGAN game loop sendiri, BUKAN di-render lewat React state). Harus nyaman dimainkan di HP Android (utama) dan desktop. Berikan kode lengkap, struktur file rapi, Firebase Security Rules, dan panduan setup Firebase langkah demi langkah (placeholder firebaseConfig).
+
+=====================================================
+0. ATURAN KERJA UNTUK AI (WAJIB)
+=====================================================
+- Bagi kode ke banyak file/modul (mis. loop.js, input.js, net.js, interpolation.js, collision.js, doors.js, bullets.js, host/*.js, quiz/*.js, ui/*.jsx). JANGAN menggabung semuanya ke satu file besar.
+- JANGAN menyederhanakan, menghapus, atau menulis ulang bagian yang sudah berjalan (game loop 60 Hz, client-side prediction, interpolasi, pintu otoritatif) saat menambah fitur baru. Jika harus mengubahnya, jelaskan alasannya.
+- Setiap akhir tahap, berikan CHECKLIST UJI singkat dan tunggu konfirmasi sebelum lanjut.
+- Semua timer di game memakai waktu server (Firebase .info/serverTimeOffset), bukan Date.now() mentah.
+- Kode harus defensif: semua pembacaan/penulisan Firebase dibungkus try/catch, ada penanganan error yang menampilkan pesan Bahasa Indonesia yang jelas (bukan layar putih/kosong).
+
+=====================================================
+1. KONSEP
+=====================================================
+Game bertahan hidup. Impostor memburu survivor dengan menembak (mengurangi HP). Survivor bertahan hidup sambil mengerjakan task berupa SOAL QUIZ. Jawaban benar memberi boost speed (untuk survivor maupun impostor). Dipakai di kelas, jadi tiap siswa login memakai username dan password dari daftar Excel yang diimpor guru (admin), dan nilai quiz bisa diambil guru.
+
+=====================================================
+2. PRIORITAS #1: PERGERAKAN MULUS & PINTU STABIL (BUG UTAMA VERSI SEBELUMNYA)
+=====================================================
+Versi sebelumnya punya 2 bug: (a) karakter bergerak patah-patah (seperti update tiap ~0,5 detik), (b) pintu terbuka-tutup sendiri saat karakter berjalan. Selesaikan dengan arsitektur berikut, WAJIB diikuti:
+
+A. Game loop
+- Pakai requestAnimationFrame + delta time (dt dibatasi maks 50 ms). Simulasi fisik fixed timestep 60 Hz dengan accumulator, render tiap frame.
+- Posisi, kamera, dan input disimpan di variabel/objek biasa (bukan React state, bukan Firebase listener langsung ke render).
+- Normalisasi vektor gerak diagonal. Kecepatan = baseSpeed * speedMultiplier (boost), px per detik.
+
+B. Pemain lokal (client-side prediction)
+- Pemain lokal bergerak LANGSUNG dari input (keyboard WASD/panah, joystick virtual, atau gamepad) tanpa menunggu Firebase. Tidak boleh ada rubber-banding untuk pemain lokal (koreksi dari host hanya jika terbukti curang/teleport, lihat Bagian 12).
+- Collision memakai lingkaran pemain vs AABB (kotak) dengan resolusi per sumbu (sumbu X lalu Y) supaya bisa meluncur di dinding dan tidak nyangkut.
+- Jika langkah per tick lebih besar dari setengah radius pemain (mis. saat boost atau FPS rendah), pecah gerakan menjadi beberapa sub-langkah agar tidak menembus objek tipis.
+- Saat pemain terdeteksi terhimpit/menempel di dalam objek (mis. karena pintu menutup), dorong keluar ke titik bebas terdekat (unstuck).
+
+C. Pemain lain (interpolasi)
+- Kirim posisi lokal ke Realtime Database sekitar 15 Hz (tiap ~66 ms), HANYA jika posisi/arah berubah, berisi {x, y, vx, vy, dir, t}. Gunakan update() path kecil per pemain, bukan menulis seluruh state room.
+- Pemain lain disimpan di buffer snapshot (minimal 3 snapshot terakhir). Render dengan interpolasi pada waktu (now - 100 ms) di antara dua snapshot. Jika buffer habis, ekstrapolasi maks 150 ms memakai velocity lalu berhenti. Jangan pernah teleport kecuali selisih > 300 px.
+- Gunakan Realtime Database (BUKAN Firestore) untuk data posisi/state realtime.
+- Gunakan onDisconnect() untuk menandai pemain offline.
+- Tangani document.visibilitychange: saat tab kembali aktif (setelah pindah tab/layar terkunci), kosongkan buffer interpolasi, tampilkan "Menyambung kembali...", ambil snapshot terbaru, lalu lanjut tanpa teleport aneh (snap sekali dengan fade singkat).
+
+D. Pintu (state machine, otoritatif, tanpa flip-flop)
+- Status pintu TIDAK BOLEH dihitung dari posisi pemain di tiap client. Status pintu disimpan di database: doors/{doorId} = { state: "locked" | "open", openedAt, openedBy, closesAt } (waktu dalam waktu server).
+- Hanya HOST (lihat bagian 3) yang boleh menulis status pintu. Client hanya membaca.
+- Client menurunkan status visual dari closesAt dan estimasi server time offset (.info/serverTimeOffset). Pintu terbuka tepat 30 detik (nilai bisa diatur admin) lalu menutup sendiri secara deterministik. 3 detik terakhir tampilkan animasi berkedip sebagai peringatan menutup.
+- Pintu yang sedang menutup tidak boleh menjepit pemain: jika ada pemain di area pintu saat waktu habis, tahan menutup sampai area kosong, lalu tutup.
+- Pintu terkunci = objek solid (collision). Pintu terbuka = tidak solid. Tambahkan cooldown minimal 1 detik antar perubahan state agar tidak flip-flop.
+- Pintu bisa dibuka oleh survivor MAUPUN impostor lewat mini-game pintu. Jika sudah terbuka, pintu terbuka untuk semua pemain.
+- Host memakai KUNCI (lock) per pintu: jika dua pemain memicu pintu yang sama bersamaan, hanya permintaan pertama yang diproses, sisanya diabaikan.
+
+=====================================================
+3. ARSITEKTUR OTORITAS & KEAMANAN
+=====================================================
+HOST & LOGIKA
+- HOST OTORITATIF = browser ADMIN. Admin membuka "Panel Host" yang menjalankan logika otoritatif: verifikasi login siswa, validasi damage/HP/kill, hit detection peluru, status pintu, progres task, pengecekan jawaban quiz, kondisi menang/kalah, antrean, bot. Siswa hanya mengirim "intent" (posisi sendiri, tembak, pakai shield, jawaban quiz, trigger pintu, permintaan login, pilih warna, emote) ke rooms/{roomCode}/intents/{uid}/..., host memvalidasi lalu menulis hasil ke state. Tampilkan di UI admin: "Tab admin harus tetap terbuka dan berada di depan selama siswa login dan match berlangsung".
+- Siswa TIDAK BOLEH menulis langsung ke HP, kill, skor, status pintu, atau progres task.
+- LOOP HOST: jalankan logika otoritatif (peluru, hit detection, pintu, timer, antrean, bot) di Web Worker atau timer yang tidak diperlambat saat tab di latar belakang, dan aktifkan Screen Wake Lock agar layar admin tidak mati. Tampilkan peringatan merah besar di UI admin jika tab tidak aktif atau koneksi lambat. Tampilkan indikator ping/latensi database untuk admin dan siswa.
+- Saat membuat database, gunakan region asia-southeast1 (Singapura). Tuliskan langkah ini di panduan setup.
+
+AKUN
+- LOGIN ADMIN: pakai Firebase Authentication (Email/Password). Username "admin" dipetakan ke email "admin@quizsurvivor.app" di belakang layar. Password: "monyetlupa". Jangan menulis password di kode client. Berikan instruksi bahwa user ini dibuat manual di Firebase Console > Authentication.
+- SISWA TIDAK MEMILIKI AKUN FIREBASE. Siswa memakai Anonymous Auth secara otomatis di belakang layar (tidak terlihat siswa), hanya agar tiap perangkat punya uid. Identitas siswa yang sebenarnya berasal dari DATA SISWA (roster).
+- DATA SISWA (ROSTER): disimpan di students/{usernameKey} = { username, nama, kelas, passHash, salt, aktif, lockedUntil, failCount }. usernameKey = username huruf kecil, tanpa spasi di ujung, dan disanitasi (Firebase key tidak boleh mengandung . # $ / [ ]). Path ini HANYA bisa dibaca/ditulis admin lewat Security Rules. Siswa TIDAK PERNAH bisa membaca path students.
+- Password dari Excel TIDAK disimpan polos: saat impor, browser admin menghitung hash (SHA-256 + salt acak per siswa lewat WebCrypto) dan hanya hash yang disimpan ke database. File Excel tidak diunggah ke server, hanya dibaca di browser admin.
+- Login siswa: siswa mengisi username, password, dan kode room. Client mengirim intent loginRequest {username, password, roomCode} ke path miliknya (path intents hanya bisa DIBACA admin dan ditulis pemilik uid). Host memverifikasi hash, lalu menulis hasilnya (diterima/ditolak + nama + kelas) ke rooms/{code}/players. Nama dan kelas SELALU diambil dari roster, bukan dari input siswa. Intent login langsung DIHAPUS host setelah diproses (password tidak boleh tertinggal di database).
+- Batasi percobaan: 5 kali salah password berturut-turut mengunci username itu selama 5 menit.
+- Identitas siswa dikenali lewat USERNAME, bukan uid. Jika siswa ganti HP/hapus data browser (uid anonim berubah), login ulang dengan username yang sama tersambung ke karakter/data yang sama (uid lama dilepas dari username itu).
+
+DATA RAHASIA
+- KUNCI JAWABAN QUIZ disimpan di path terpisah (answerKeys/...) yang hanya bisa dibaca/ditulis admin. Soal untuk siswa (tanpa kunci) di path questions/... Siswa mengirim jawaban sebagai intent, host yang menilai dan mengembalikan hasil benar/salah.
+- PISAHKAN DATA PEMAIN: rooms/{code}/playersPublic/{uid} (nama, kelas, warna, hp, alive, online, shieldUntil, boostUntil, boostMult, isBot) boleh dibaca semua pemain di room; rooms/{code}/playersPrivate/{uid} (role, daftar impostor jika ia impostor, cooldown pribadi, soal yang sudah benar) hanya bisa dibaca pemilik uid dan admin. Alasan: Firebase Security Rules berlaku per node, jadi field rahasia tidak boleh satu node dengan data publik.
+- Berikan Firebase Realtime Database Security Rules lengkap + penjelasan: admin (cek auth.token.email == "admin@quizsurvivor.app") full akses; siswa hanya baca state game publik, tulis posisi miliknya sendiri, tulis intents miliknya sendiri (dengan validasi tipe dan ukuran data); students, answerKeys, results, matchLogs, presets, hostSnapshot hanya admin. Validasi: slotId hanya slot1 sampai slot10; panjang string dibatasi; angka dibatasi rentang wajarnya.
+
+PEMULIHAN HOST
+- Host menulis snapshot state match ke rooms/{code}/hostSnapshot tiap 5 detik (HP, posisi terakhir, peran, progres task, status pintu, cooldown, sisa timer, status antrean, skor tiap siswa). Host juga menulis hostHeartbeat tiap 2 detik beserta hostSessionId acak.
+- Jika tab admin ditutup/refresh/crash: siswa melihat overlay "Host terputus, menunggu admin kembali..." dan game dibekukan (timer, peluru, dan boost tidak berjalan di sisi client).
+- Saat admin membuka panel lagi dan ada match berstatus aktif, tampilkan dialog "Match sebelumnya belum selesai. Lanjutkan atau Akhiri?". Jika lanjut, host memuat snapshot, menggeser semua timer sebesar durasi downtime, lalu menghitung mundur 3 detik sebelum game jalan lagi.
+- Cegah dua tab admin menjadi host bersamaan: hanya hostSessionId terbaru yang boleh menulis, tab lama menampilkan "Host dipindah ke tab lain" dan berhenti.
+
+BACKUP & RESTORE
+- Menu "Backup" di dashboard admin. Ekspor satu file JSON berisi: mata pelajaran, slot, soal, kunci jawaban, roster siswa (hanya hash, tanpa password polos), preset pengaturan, dan opsional hasil/nilai. Nama file memuat tanggal.
+- Impor JSON dengan pratinjau (jumlah mata pelajaran/soal/siswa yang akan masuk) dan pilihan: gabungkan atau timpa. Validasi struktur sebelum menulis ke database.
+- Pengingat di dashboard jika backup terakhir lebih dari 7 hari.
+
+=====================================================
+4. ATURAN GAME
+=====================================================
+- Total pemain per match: maks 10 (siswa). Admin tidak ikut bermain (kecuali pemain uji), hanya host + spectator.
+- Jumlah impostor: bisa diatur admin 1 sampai 3. Impostor dipilih ACAK oleh host saat match dimulai. Peran dirahasiakan dari siswa lain (hanya pemilik peran yang tahu; impostor sesama tahu satu sama lain). Tampilkan layar reveal peran 5 detik di awal.
+- Survivor punya HP (default 100). Impostor tidak punya HP (tidak bisa dibunuh).
+- PROGRES TASK adalah progres BERSAMA: total task yang harus diselesaikan = angka yang diatur admin (default 20). Setiap soal task yang dijawab BENAR oleh survivor menambah progres 1. Tampilkan progress bar global.
+- Impostor boleh mengerjakan task/soal untuk dapat boost speed jika benar, tetapi TIDAK menambah progres task survivor.
+- KONDISI MENANG:
+  * Survivor menang: progres task mencapai 100% dan masih ada minimal 1 survivor hidup.
+  * Impostor menang: semua survivor gugur (HP 0) sebelum task selesai.
+  * Jika task selesai tepat saat/semua survivor sudah gugur, yang menentukan: minimal 1 survivor hidup = survivor menang, jika tidak impostor menang.
+  * Opsional timer ronde (admin bisa on/off, default 10 menit). Jika waktu habis dan task belum selesai, impostor menang.
+  * KASUS TEPI (wajib ditangani, lihat Bagian 12): semua survivor offline, semua impostor offline, tidak ada pemain tersisa, dua event menang bersamaan.
+- Survivor yang gugur otomatis masuk SPECTATOR MODE.
+
+SKILL IMPOSTOR: tembakan peluru spread 3 arah (sudut tengah, kiri, kanan; sudut spread bisa diatur admin, default 20 derajat), cooldown diatur admin (default 6 detik). Peluru:
+- dihitung host, memiliki kecepatan dan jarak maksimal (diatur admin),
+- TERHALANG objek solid, dinding, dan pintu tertutup (peluru hilang saat menabrak). Deteksi memakai SWEPT/RAYCAST sepanjang lintasan per tick, bukan hanya posisi akhir, agar tidak menembus tembok tipis,
+- mengurangi HP survivor sesuai damage (diatur admin, default 15 per peluru),
+- tidak melukai sesama impostor, tidak menembus shield,
+- hitbox survivor diberi toleransi kecil dan kompensasi lag ringan (host menilai posisi target pada waktu tembak dengan mempertimbangkan latensi, maks 150 ms) agar terasa adil.
+- Client merender peluru secara lokal dari event {origin, angle, startTime} agar mulus (deterministik), host yang menentukan hit.
+
+SKILL SURVIVOR: SHIELD. Durasi (default 3 dtk) dan cooldown (default 20 dtk) diatur admin. Selama aktif, peluru yang mengenai diblokir (efek visual lingkaran bersinar). Opsional diatur admin: boleh/tidak bergerak saat shield.
+
+SPEED BOOST: jawab soal benar -> speedMultiplier naik (multiplier diatur admin, default 1.5x) selama durasi tertentu (default 8 dtk). Pengaturan admin: boost bisa stack atau tidak, dan batas maksimal multiplier (default tidak stack, max 2.0x). Berlaku sama untuk survivor dan impostor.
+
+Jawaban salah: penalti opsional (admin pilih): tidak ada / slow 0,8x selama 5 dtk / cooldown task 10 dtk.
+
+Regenerasi HP: opsional (admin on/off, nilai HP/detik).
+
+KUNCI PER STASIUN: satu stasiun task hanya bisa dipakai satu pemain pada satu waktu (host mengunci stasiun saat modal soal dibuka, dilepas saat selesai/dibatalkan/timeout/disconnect). Progres task hanya bertambah sekali per jawaban benar (idempoten, pakai ID jawaban unik).
+
+EMOTE CEPAT: pengaturan admin on/off (DEFAULT OFF). Jika on, pemain punya 6 emote preset (mis. thumbs up, tertawa, kaget, tanda tanya, melambai, lari) lewat tombol kecil. Tidak ada teks bebas. Cooldown 3 detik, tampil di atas karakter selama 2 detik, hanya terlihat oleh pemain yang melihat karakter itu (ikut aturan fog), tidak bisa dipakai saat gugur, dan tercatat di log.
+
+MODE UJI DENGAN BOT: di lobby admin ada tombol "Tambah Bot" (mengisi slot kosong sampai 10 pemain) dan "Hapus Bot".
+- Bot dijalankan oleh HOST, memakai nama "Bot 1", "Bot 2", dst. dengan label BOT di atas karakter. Posisi bot ditulis host ke path pos seperti pemain biasa.
+- Perilaku bot: pathfinding sederhana di grid (A*) menghindari objek solid, dengan deteksi macet (jika tidak bergerak > 2 detik, pilih rute lain atau teleport kecil ke titik bebas). Bot survivor menuju stasiun task, membuka pintu (dianggap sukses setelah jeda acak), mengerjakan task dengan akurasi yang bisa diatur (default 60%), dan menghindari impostor yang terlihat. Bot impostor mengejar survivor terdekat dan menembak saat ada garis pandang, mengikuti cooldown.
+- Pengaturan: jumlah bot, akurasi jawaban, kecepatan reaksi.
+- Hasil match yang melibatkan bot TIDAK disimpan di tabel nilai siswa (ditandai "uji coba"), dan bot tidak masuk antrean.
+- Admin boleh bergabung sebagai pemain uji (nilai tidak disimpan) untuk merasakan kontrol.
+
+=====================================================
+5. MAP: 9 RUANGAN (GRID 3x3)
+=====================================================
+Map top-down 2D, dibuat dari data (array tilemap/objek), bukan gambar statis, supaya mudah diubah. Total 9 ruangan terhubung oleh pintu di antara ruangan yang bersebelahan. Tiap ruangan punya tema, warna lantai, dan objek SOLID bertema (pemain, peluru, dan semua entitas tidak bisa menembus objek solid). Tentukan collision box tiap objek dengan jelas.
+
+Susunan (boleh disesuaikan, tapi 9 ruangan unik):
+1. Kafetaria: meja, kursi, area dapur, kasir, kulkas
+2. Perpustakaan: rak buku panjang, meja baca, komputer
+3. Laboratorium: meja lab, tabung, lemari bahan kimia
+4. Ruang Kelas: bangku, meja guru, papan tulis
+5. Ruang Tengah / Aula (pusat): panggung, pilar, bangku panjang, titik spawn
+6. UKS: tempat tidur, lemari obat, meja
+7. Gudang: tumpukan kardus, rak besi, drum
+8. Ruang Guru: meja kerja, sofa, lemari arsip
+9. Taman Indoor: pot besar, kolam kecil, bangku taman
+
+Setiap ruangan punya 2-3 stasiun TASK (objek interaktif terlihat jelas, mis. komputer, papan tulis, panel). Mendekat + tekan tombol "Kerjakan" membuka modal soal quiz. Sediakan juga lorong/sudut agar ada tempat bersembunyi. Pastikan SEMUA ruangan dapat dijangkau (tidak ada ruangan terisolasi) dan titik spawn aman (di Aula, tersebar, tidak menempel objek). Celah antar objek minimal 2x diameter pemain agar tidak ada titik nyangkut. Buat fungsi validasi map saat start (cek keterjangkauan dan spawn tidak di dalam objek) yang menampilkan peringatan di konsol admin.
+
+Pintu tiap ruangan: terkunci di awal (kecuali beberapa yang dibuka admin sebagai opsi "pintu awal terbuka"). Untuk membuka pintu, pemain mendekat lalu tekan "Buka", muncul MINI-GAME PINTU singkat (acak dari): (1) urutan tombol/warna ingat-ingat (Simon), (2) geser slider ke zona hijau, (3) sambungkan kabel warna, (4) tekan tombol tepat saat indikator di zona target. Mini-game maksimal ~10 detik, bisa dibatalkan, tidak ada penalti besar jika gagal (coba lagi dengan cooldown 2 detik). Berhasil = pintu terbuka 30 detik (setting admin), lalu menutup otomatis (lihat 2D). Mini-game memakai input sentuh yang besar dan tidak bergantung pada warna saja (tambahkan simbol/angka).
+
+=====================================================
+6. VISION / FOG OF WAR
+=====================================================
+- Toggle ON/OFF oleh admin di lobby/pengaturan. Jika ON: layar gelap dengan lingkaran pandang di sekitar pemain (radius diatur admin, default 220 px). Dinding/objek solid/pintu tertutup memblokir pandangan (line of sight / ray casting sederhana). Pemain lain dan peluru hanya terlihat jika di dalam area pandang.
+- Admin (spectator) selalu melihat seluruh map tanpa fog.
+- Implementasi efisien: offscreen canvas + gradient radial; ray casting dibatasi (mis. 60-90 sinar, dihitung ulang hanya jika pemain bergerak, maks 30 kali per detik). Sediakan MODE GRAFIS RINGAN (kurangi jumlah sinar, matikan partikel) agar tetap 60 FPS di HP menengah/lama. Deteksi FPS rendah otomatis dan tawarkan mode ringan.
