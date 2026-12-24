@@ -7,6 +7,7 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   LogOut,
   Play,
   Plus,
@@ -31,6 +32,8 @@ import {
 import { GAME_MAP, validateMap } from '../game/mapData';
 import { generateSalt, hashPassword, sanitizeUsernameKey } from '../net/crypto';
 import { buildStarterQuizPack } from '../host/starterQuiz';
+import { buildBatchPayload, parseDocxFile, ParsedWordQuestion } from '../host/wordQuizParser';
+import { WordImportModal } from './WordImportModal';
 
 interface AdminDashboardProps {
   roomCode: string;
@@ -61,6 +64,12 @@ interface AdminDashboardProps {
   onDeleteStudent: (key: string) => Promise<void>;
   onLoadStarterQuiz: () => Promise<void>;
   onSaveQuestion: (q: QuizQuestionPublic, correctIndex: number) => Promise<void>;
+  onSaveQuestionsBatch: (
+    slotId: string,
+    questions: Record<string, QuizQuestionPublic>,
+    answerKeys: Record<string, QuizAnswerKey>,
+    mode: 'append' | 'overwrite'
+  ) => Promise<void>;
   onDeleteQuestion: (slotId: string, qid: string) => Promise<void>;
   onRestoreBackup: (payload: BackupPayload, mode: 'merge' | 'overwrite') => Promise<void>;
   onLogout: () => void;
@@ -102,11 +111,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
   const [stuPass, setStuPass] = useState('');
   const excelInputRef = useRef<HTMLInputElement>(null);
 
-  // Add question state
+  // Add question & Word import state
   const [qPrompt, setQPrompt] = useState('');
   const [qSubject, setQSubject] = useState('Umum');
-  const [qOpts, setQOpts] = useState(['', '', '', '']);
+  const [qOpts, setQOpts] = useState(['', '', '', '', '']);
   const [qCorrect, setQCorrect] = useState(0);
+  const wordInputRef = useRef<HTMLInputElement>(null);
+  const [wordPreview, setWordPreview] = useState<{
+    fileName: string;
+    questions: ParsedWordQuestion[];
+    warnings: string[];
+  } | null>(null);
 
   // Backup state
   const [lastBackupAt, setLastBackupAt] = useState<number>(() => Number(localStorage.getItem(LAST_BACKUP_KEY) || 0));
@@ -209,9 +224,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
       Math.min(qCorrect, opts.length - 1)
     );
     setQPrompt('');
-    setQOpts(['', '', '', '']);
+    setQOpts(['', '', '', '', '']);
     setQCorrect(0);
     showNotice(`Soal ditambahkan ke ${activeSlot}.`);
+  };
+
+  const handleWordImportFile = async (file: File) => {
+    try {
+      const result = await parseDocxFile(file, qSubject.trim() || 'Umum');
+      if (result.questions.length === 0) {
+        showNotice(
+          result.warnings[0] ||
+            'Tidak ada soal yang terbaca. Pastikan format Word memakai nomor (1. ...), opsi (A. B. C. D.), dan Jawaban: B.'
+        );
+        return;
+      }
+      setWordPreview({
+        fileName: file.name,
+        questions: result.questions,
+        warnings: result.warnings,
+      });
+    } catch (err) {
+      console.error(err);
+      showNotice('Gagal membaca file MS Word. Pastikan file berformat .docx (bukan .doc lama).');
+    }
   };
 
   const handleExportResults = () => {
@@ -703,16 +739,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
                   ))}
                 </select>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await props.onLoadStarterQuiz();
-                  showNotice('Paket soal contoh (IPA, Matematika, IPS, B. Indonesia) dimuat ke slot1–slot3.');
-                }}
-                className="min-h-[42px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
-              >
-                Muat Paket Soal Contoh
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  ref={wordInputRef}
+                  type="file"
+                  accept=".docx"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleWordImportFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => wordInputRef.current?.click()}
+                  className="min-h-[42px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  Impor Word (.docx)
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await props.onLoadStarterQuiz();
+                    showNotice('Paket soal contoh (IPA, Matematika, IPS, B. Indonesia) dimuat ke slot1–slot3.');
+                  }}
+                  className="min-h-[42px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Muat Paket Soal Contoh
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-[#131C31] border border-slate-800 rounded-2xl p-4 text-xs text-slate-300 leading-relaxed">
+              <div className="font-semibold text-white mb-1">Format MS Word (.docx) yang didukung (4 atau 5 pilihan):</div>
+              <pre className="font-mono text-[11px] text-slate-300 whitespace-pre-wrap bg-slate-950/70 border border-slate-800 rounded-lg p-3">
+{`1. Planet terdekat dari Matahari adalah?
+A. Venus
+B. Merkurius
+C. Mars
+D. Bumi
+E. Jupiter   (opsional jika 5 pilgan)
+
+2. Hasil dari 12 x 8 adalah?
+A. 84
+B. 90
+C. 96
+D. 108
+
+Kunci Jawaban
+1. b
+2. c`}
+              </pre>
+              <p className="text-slate-400 mt-1.5">
+                Mendukung <strong>auto-numbering Word</strong> maupun ketik manual (<code className="font-mono text-slate-200">1.</code>, <code className="font-mono text-slate-200">2.</code>), 4 atau 5 pilihan ganda (A–E), dan pemisah <code className="font-mono text-slate-200">Kunci Jawaban</code> di bagian paling bawah dengan format vertikal (<code className="font-mono text-slate-200">1. a</code>, <code className="font-mono text-slate-200">2. c</code>, dst). File dibaca langsung di browser.
+              </p>
             </div>
 
             <form onSubmit={handleAddQuestion} className="bg-[#131C31] border border-slate-800 rounded-2xl p-5 space-y-3">
@@ -734,7 +816,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
                     <input
                       value={opt}
                       onChange={(e) => setQOpts((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))}
-                      placeholder={`Pilihan ${['A', 'B', 'C', 'D'][idx]}`}
+                      placeholder={`Pilihan ${['A', 'B', 'C', 'D', 'E'][idx]}${idx === 4 ? ' (opsional)' : ''}`}
                       className="flex-1 min-h-[40px] px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white"
                     />
                   </div>
@@ -759,7 +841,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
                       <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap gap-3">
                         {q.options.map((o, i) => (
                           <span key={i} className={slotKeys[q.id]?.correctIndex === i ? 'text-emerald-400 font-semibold' : ''}>
-                            {['A', 'B', 'C', 'D'][i]}. {o}
+                            {['A', 'B', 'C', 'D', 'E'][i] ?? i + 1}. {o}
                           </span>
                         ))}
                       </div>
@@ -963,6 +1045,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
           </div>
         )}
       </main>
+
+      {/* Word Import Preview Modal */}
+      {wordPreview && (
+        <WordImportModal
+          fileName={wordPreview.fileName}
+          slotId={activeSlot}
+          initialQuestions={wordPreview.questions}
+          warnings={wordPreview.warnings}
+          onConfirm={async (parsedList, mode) => {
+            const batch = buildBatchPayload(parsedList, activeSlot);
+            await props.onSaveQuestionsBatch(activeSlot, batch.questions, batch.answerKeys, mode);
+            setWordPreview(null);
+            showNotice(
+              `Berhasil mengimpor ${parsedList.length} soal ke ${activeSlot} (kunci jawaban disimpan terpisah).`
+            );
+          }}
+          onClose={() => setWordPreview(null)}
+        />
+      )}
 
       {/* Resume Snapshot Modal */}
       {resumeSnapshot && (

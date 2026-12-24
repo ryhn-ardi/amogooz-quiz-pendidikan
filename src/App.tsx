@@ -724,6 +724,23 @@ function QuizSurvivorApp() {
               },
             });
           }}
+          onSaveQuestionsBatch={async (slotId, questions, answerKeys, mode) => {
+            if (mode === 'overwrite') {
+              await defaultTransport.patch({
+                [`questions/${slotId}`]: questions,
+                [`answerKeys/${slotId}`]: answerKeys,
+              });
+            } else {
+              const updates: Record<string, unknown> = {};
+              for (const [qid, q] of Object.entries(questions)) {
+                updates[`questions/${slotId}/${qid}`] = q;
+              }
+              for (const [qid, k] of Object.entries(answerKeys)) {
+                updates[`answerKeys/${slotId}/${qid}`] = k;
+              }
+              await defaultTransport.patch(updates);
+            }
+          }}
           onDeleteQuestion={async (slotId, qid) => {
             await defaultTransport.del(`questions/${slotId}/${qid}`);
             await defaultTransport.del(`answerKeys/${slotId}/${qid}`);
